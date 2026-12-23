@@ -16,6 +16,8 @@ from types import ModuleType
 
 STRENGTHS = ("low", "medium", "high", "xhigh")
 DEFAULT_MODEL_DIR = "puli"
+DRAFT_REPO = "z-lab/Muse-Glimmer-30B-DFlash2"
+DEFAULT_DRAFT_DIR = "puli-dflash"
 
 # Reply format of the Muse Glimmer ATEM template used by Puli:
 #   <|start|>assistant to=self<|message|> ...thinking... <|eom|> to=user<|message|> ...answer... <|eot|>
@@ -28,6 +30,29 @@ CHANNEL_START = "<|start|>"
 
 class PuliError(RuntimeError):
     """Raised for model loading / usage problems."""
+
+
+def is_draft_dir(path: Path) -> bool:
+    """True if ``path`` looks like a downloaded DFlash 2 draft model folder."""
+    if not (path / "config.json").is_file():
+        return False
+    return any(path.glob("*.safetensors"))
+
+
+def resolve_draft_ref(draft: str, model_dir: Path) -> str:
+    """Use a local ``puli-dflash`` folder when ``--draft`` is given without a path.
+
+    If ``draft`` is the default repo id and a downloaded ``puli-dflash`` folder
+    sits next to the model directory (or in the current directory), use it so
+    no network access is needed at startup.
+    """
+    if draft != DRAFT_REPO:
+        return draft
+    candidates = [Path.cwd() / DEFAULT_DRAFT_DIR, model_dir.parent / DEFAULT_DRAFT_DIR]
+    for cand in candidates:
+        if is_draft_dir(cand):
+            return str(cand)
+    return draft
 
 
 def _load_runtime_module(model_dir: Path) -> ModuleType:
@@ -168,7 +193,18 @@ class PuliRuntime:
         self.tokenizer = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True)
 
         self._load_drafter = self.module.load_drafter
-        self.drafter = self._load_drafter(draft) if draft else None
+        self.drafter = None
+        if draft:
+            draft_ref = resolve_draft_ref(draft, model_dir)
+            try:
+                self.drafter = self._load_drafter(draft_ref)
+            except Exception as exc:  # noqa: BLE001
+                raise PuliError(
+                    f"could not load the DFlash 2 draft model {draft!r}: {exc}\n"
+                    f"Download it first:\n"
+                    f"  puli download --draft-only --mirror https://hf-mirror.com\n"
+                    f"(or pass an existing folder: --draft path/to/{DEFAULT_DRAFT_DIR})"
+                ) from exc
         self.model = self.module.Puli(model_dir)
         self.max_context = int(self.model.c["max_position_embeddings"])
         self.guesses = int(getattr(self.module, "GUESSES", 3))

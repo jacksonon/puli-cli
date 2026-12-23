@@ -9,7 +9,17 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
-from puli_cli.loader import AnswerExtractor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from puli_cli.cli import _build_parser
+from puli_cli.loader import (
+    AnswerExtractor,
+    DEFAULT_DRAFT_DIR,
+    DRAFT_REPO,
+    is_draft_dir,
+    resolve_draft_ref,
+)
 from puli_cli.server import PuliHandler, PuliHTTPServer
 
 
@@ -204,6 +214,65 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(self.base + "/nope", timeout=5)
         self.assertEqual(ctx.exception.code, 404)
+
+
+class DownloadParserTests(unittest.TestCase):
+    def test_download_defaults(self):
+        args = _build_parser().parse_args(["download"])
+        self.assertFalse(args.draft)
+        self.assertFalse(args.draft_only)
+        self.assertEqual(args.repo, "LoyalAI/Loyal-Puli-30B")
+        self.assertEqual(args.local_dir, "puli")
+        self.assertEqual(args.draft_repo, DRAFT_REPO)
+        self.assertEqual(args.draft_dir, DEFAULT_DRAFT_DIR)
+
+    def test_download_draft_only(self):
+        args = _build_parser().parse_args(
+            ["download", "--draft-only", "--mirror", "https://hf-mirror.com", "--draft-dir", "/tmp/dflash"]
+        )
+        self.assertTrue(args.draft_only)
+        self.assertEqual(args.mirror, "https://hf-mirror.com")
+        self.assertEqual(args.draft_dir, "/tmp/dflash")
+
+    def test_ask_serves_accept_draft_and_mirror(self):
+        for cmd in ("ask", "serve"):
+            extra = ["hello"] if cmd == "ask" else []
+            args = _build_parser().parse_args([cmd, *extra, "--draft", "--mirror", "https://hf-mirror.com"])
+            self.assertEqual(args.draft, DRAFT_REPO)
+            self.assertEqual(args.mirror, "https://hf-mirror.com")
+
+
+class DraftResolveTests(unittest.TestCase):
+    def test_local_puli_dflash_dir_is_used_automatically(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_dir = root / "puli"
+            draft_dir = root / DEFAULT_DRAFT_DIR
+            model_dir.mkdir()
+            draft_dir.mkdir()
+            (draft_dir / "config.json").write_text("{}")
+            (draft_dir / "model.safetensors").write_bytes(b"")
+            self.assertTrue(is_draft_dir(draft_dir))
+            self.assertEqual(resolve_draft_ref(DRAFT_REPO, model_dir), str(draft_dir))
+
+    def test_repo_id_kept_when_no_local_copy(self):
+        with TemporaryDirectory() as tmp:
+            model_dir = Path(tmp) / "puli"
+            model_dir.mkdir()
+            cwd = Path.cwd()
+            import os
+
+            os.chdir(tmp)
+            try:
+                self.assertEqual(resolve_draft_ref(DRAFT_REPO, model_dir), DRAFT_REPO)
+            finally:
+                os.chdir(cwd)
+
+    def test_explicit_path_or_repo_passthrough(self):
+        with TemporaryDirectory() as tmp:
+            model_dir = Path(tmp) / "puli"
+            model_dir.mkdir()
+            self.assertEqual(resolve_draft_ref("/custom/dflash", model_dir), "/custom/dflash")
 
 
 if __name__ == "__main__":

@@ -50,6 +50,23 @@ uv pip install --python .venv/bin/python -e .
 HF_ENDPOINT=https://hf-mirror.com hf download LoyalAI/Loyal-Puli-30B --local-dir puli
 ```
 
+### 下载 DFlash 2 草稿模型（可选，约 5.5 GB）
+
+```bash
+# 只下载草稿模型（默认到 ./puli-dflash）
+.venv/bin/puli download --draft-only --mirror https://hf-mirror.com
+
+# 或者主模型 + 草稿模型一起下载
+.venv/bin/puli download --local-dir ./puli --draft --mirror https://hf-mirror.com
+```
+
+下载后 `--draft` 会自动优先使用本地的 `./puli-dflash`（或 `--draft ./puli-dflash` 显式指定）；
+没下载过时 `--draft` 会在首次启动时自动从 Hugging Face 拉取 `z-lab/Muse-Glimmer-30B-DFlash2`
+（直连不通时加 `--mirror https://hf-mirror.com`，或先 `export HF_ENDPOINT=https://hf-mirror.com`）。
+
+> 内存提醒：加载 DFlash 需要额外约 5.5 GB 内存（峰值 ~11.3 GB）。内存紧张的机器上开启后可能因换页而变慢；
+> 它只加速 token 生成阶段，且对长提示反而更慢（模型卡实测：短回复 45→66 tok/s，6000-token 长提示 27→21 tok/s）。
+
 ## 命令行用法
 
 ```bash
@@ -85,7 +102,8 @@ HF_ENDPOINT=https://hf-mirror.com hf download LoyalAI/Loyal-Puli-30B --local-dir
 | `--json` | 输出 JSON |
 | `--raw` | 打印原始解码文本（含特殊 token） |
 | `--file FILE` | 从文件读取提示词 |
-| `--draft [REPO\|DIR]` | 启用 DFlash 2 草稿模型（默认 `z-lab/Muse-Glimmer-30B-DFlash2`，另需约 5.5 GB） |
+| `--draft [REPO\|DIR]` | 启用 DFlash 2 草稿模型：优先用本地 `./puli-dflash`，否则用 `z-lab/Muse-Glimmer-30B-DFlash2`（另需约 5.5 GB 磁盘与内存） |
+| `--mirror URL` | `--draft` 自动下载草稿模型时使用的 HF 镜像，如 `https://hf-mirror.com` |
 
 ## OpenAI 兼容服务
 

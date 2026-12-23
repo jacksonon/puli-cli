@@ -10,7 +10,15 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .loader import AnswerExtractor, DEFAULT_MODEL_DIR, PuliError, PuliRuntime, STRENGTHS
+from .loader import (
+    AnswerExtractor,
+    DEFAULT_DRAFT_DIR,
+    DEFAULT_MODEL_DIR,
+    DRAFT_REPO,
+    PuliError,
+    PuliRuntime,
+    STRENGTHS,
+)
 
 SUBCOMMANDS = {"ask", "serve", "download"}
 
@@ -35,8 +43,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ask.add_argument("--thinking", action="store_true", help="also print the reasoning channel to stderr")
     p_ask.add_argument("--raw", action="store_true", help="print the raw decoded output, reasoning and special tokens included")
     p_ask.add_argument("--json", action="store_true", help="print a JSON object with content, reasoning_content and usage")
-    p_ask.add_argument("--draft", nargs="?", const="z-lab/Muse-Glimmer-30B-DFlash2", default=None, metavar="REPO_OR_FOLDER",
-                       help="speed up with the DFlash 2 draft model (extra ~5.5 GB download; short prompts only)")
+    p_ask.add_argument("--draft", nargs="?", const=DRAFT_REPO, default=None, metavar="REPO_OR_FOLDER",
+                       help=f"speed up with the DFlash 2 draft model (uses ./{DEFAULT_DRAFT_DIR} if present, "
+                            f"otherwise downloads {DRAFT_REPO}; short prompts only; needs ~5.5 GB extra RAM when loaded)")
+    p_ask.add_argument("--mirror", default=None, help="HF endpoint for an automatic draft download, e.g. https://hf-mirror.com")
 
     # ---- serve -----------------------------------------------------------
     p_serve = sub.add_parser("serve", help="serve an OpenAI-compatible HTTP API")
@@ -45,23 +55,40 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, default=8000, help="port (default: 8000)")
     p_serve.add_argument("--strength", choices=STRENGTHS, default="low", help="default reasoning strength (default: low)")
     p_serve.add_argument("--max-tokens", type=int, default=2048, help="default max reply tokens (default: 2048)")
-    p_serve.add_argument("--draft", nargs="?", const="z-lab/Muse-Glimmer-30B-DFlash2", default=None, metavar="REPO_OR_FOLDER",
-                         help="speed up with the DFlash 2 draft model")
+    p_serve.add_argument("--draft", nargs="?", const=DRAFT_REPO, default=None, metavar="REPO_OR_FOLDER",
+                         help=f"speed up with the DFlash 2 draft model (uses ./{DEFAULT_DRAFT_DIR} if present, "
+                              f"otherwise downloads {DRAFT_REPO})")
+    p_serve.add_argument("--mirror", default=None, help="HF endpoint for an automatic draft download, e.g. https://hf-mirror.com")
     p_serve.add_argument("--verbose", action="store_true", help="log every HTTP request")
 
     # ---- download --------------------------------------------------------
-    p_dl = sub.add_parser("download", help="download the model weights from Hugging Face")
-    p_dl.add_argument("--repo", default="LoyalAI/Loyal-Puli-30B", help="Hugging Face repo id")
-    p_dl.add_argument("--local-dir", default=DEFAULT_MODEL_DIR, help=f"destination folder (default: ./{DEFAULT_MODEL_DIR})")
+    p_dl = sub.add_parser("download", help="download the main model and/or the DFlash 2 draft model")
+    p_dl.add_argument("--repo", default="LoyalAI/Loyal-Puli-30B", help="main model repo id")
+    p_dl.add_argument("--local-dir", default=DEFAULT_MODEL_DIR, help=f"main model folder (default: ./{DEFAULT_MODEL_DIR})")
+    p_dl.add_argument("--draft", action="store_true",
+                      help="also download the DFlash 2 draft model")
+    p_dl.add_argument("--draft-only", action="store_true",
+                      help="download only the DFlash 2 draft model (skip the main model)")
+    p_dl.add_argument("--draft-repo", default=DRAFT_REPO, help=f"DFlash 2 draft repo id (default: {DRAFT_REPO})")
+    p_dl.add_argument("--draft-dir", default=DEFAULT_DRAFT_DIR,
+                      help=f"DFlash 2 draft folder (default: ./{DEFAULT_DRAFT_DIR})")
     p_dl.add_argument("--mirror", default=None, help="HF endpoint, e.g. https://hf-mirror.com (sets HF_ENDPOINT)")
     return parser
 
 
+def _configure_mirror(args) -> None:
+    mirror = getattr(args, "mirror", None)
+    if mirror and not os.environ.get("HF_ENDPOINT"):
+        os.environ["HF_ENDPOINT"] = mirror
+
+
 def _make_runtime(args) -> PuliRuntime:
+    _configure_mirror(args)
     runtime = PuliRuntime(args.model_dir, draft=getattr(args, "draft", None))
     print(
         f"loaded Puli from {runtime.model_dir} "
-        f"(max context {runtime.max_context} tokens)",
+        f"(max context {runtime.max_context} tokens)"
+        + (" + DFlash 2 draft" if runtime.drafter is not None else ""),
         file=sys.stderr,
         flush=True,
     )
@@ -69,18 +96,27 @@ def _make_runtime(args) -> PuliRuntime:
 
 
 def cmd_download(args) -> int:
-    if args.mirror:
-        os.environ["HF_ENDPOINT"] = args.mirror
+    _configure_mirror(args)
     try:
         from huggingface_hub import snapshot_download
     except ImportError as exc:  # pragma: no cover
         print("huggingface_hub is not installed; run: pip install huggingface_hub", file=sys.stderr)
         return 1
-    local_dir = str(Path(args.local_dir).expanduser())
-    print(f"downloading {args.repo} -> {local_dir}"
-          + (f" via {args.mirror}" if args.mirror else ""), flush=True)
-    path = snapshot_download(repo_id=args.repo, local_dir=local_dir)
-    print(f"done: {path}")
+
+    jobs = []
+    if not args.draft_only:
+        jobs.append((args.repo, args.local_dir, None, "main model"))
+    if args.draft or args.draft_only:
+        jobs.append((args.draft_repo, args.draft_dir, ["*.safetensors", "*.json"], "DFlash 2 draft"))
+
+    for repo, local_dir, allow, label in jobs:
+        local_dir = str(Path(local_dir).expanduser())
+        print(f"downloading {label}: {repo} -> {local_dir}"
+              + (f" via {args.mirror}" if args.mirror else ""), flush=True)
+        path = snapshot_download(repo_id=repo, local_dir=local_dir, allow_patterns=allow)
+        print(f"done: {path}")
+        if label.startswith("DFlash"):
+            print(f'enable it with: --draft "{path}"')
     return 0
 
 
