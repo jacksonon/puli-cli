@@ -22,7 +22,8 @@ DEFAULT_MODEL_DIR = "puli"
 ANSWER_MARK = " to=user<|message|>"
 END_MARKERS = ("<|eot|>", "<|eom|>")
 SPECIAL_RE = re.compile(r"<\|[^|<>\n]+\|>")
-ROLE_PREFIX_RE = re.compile(r"^\s*assistant\s+to=self\s*")
+ROLE_PREFIX_RE = re.compile(r"^\s*(?:assistant\s+)?to=self\s*")
+CHANNEL_START = "<|start|>"
 
 
 class PuliError(RuntimeError):
@@ -71,13 +72,29 @@ def _strip_marker_prefix(text: str) -> str:
 
 
 def _reasoning_text(raw_head: str) -> str:
-    """Clean the raw reasoning channel, waiting for ``assistant to=self`` first."""
+    """Clean the raw reasoning channel.
+
+    Real Puli output looks like::
+
+         to=self<|message|>...thinking...<|eom|><|start|>assistant to=user<|message|>...answer...<|eot|>
+
+    so everything from the last ``<|start|>`` on belongs to the next channel
+    (the answer), not to reasoning.
+    """
+    if CHANNEL_START in raw_head:
+        before, after = raw_head.rsplit(CHANNEL_START, 1)
+        tail = after.lstrip()
+        # "<|start|>assistant to=user...", "<|start|>assistant" or a tool call:
+        # this "<|start|>" opens the next channel, not reasoning.
+        # ("<|start|>assistant to=self<|message|>" would still be reasoning.)
+        if "to=self" not in tail and (tail == "" or tail.startswith("assistant") or tail.startswith("to=")):
+            raw_head = before
     cleaned = _strip_marker_prefix(_clean(raw_head))
     m = ROLE_PREFIX_RE.match(cleaned)
     if m:
         return cleaned[m.end() :]
     if cleaned.lstrip().startswith("assistant"):
-        # the "assistant to=self" channel prefix is still being decoded
+        # the channel prefix ("assistant to=self") is still being decoded
         return ""
     return cleaned
 

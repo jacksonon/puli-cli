@@ -78,6 +78,37 @@ class ExtractorTests(unittest.TestCase):
         self.assertIn("Let me think.", text)
         self.assertIn("Hello world", text)
 
+    def test_real_puli_channel_format(self):
+        # what puli_mlx.py actually emits after "<|start|>assistant":
+        # leading " to=self<|message|>", then "<|eom|><|start|>assistant to=user<|message|>"
+        pieces = [
+            " to", "=self", "<|message|>", "Reason", "ing", ".",
+            "<|eom|>", "<|start|>", "assistant", " to=user", "<|message|>",
+            "An", "swer", "<|eot|>",
+        ]
+        ex = AnswerExtractor()
+        events, text = [], ""
+        for p in pieces:
+            text += p
+            events.extend(ex.feed(text))
+        events.extend(ex.finish(text))
+        reasoning = "".join(d for c, d in events if c == "reasoning")
+        content = "".join(d for c, d in events if c == "content")
+        self.assertEqual(reasoning, "Reasoning.")
+        self.assertEqual(content, "Answer")
+
+    def test_direct_answer_without_thinking(self):
+        ex = AnswerExtractor()
+        events, text = [], ""
+        for p in [" to=user", "<|message|>", "Direct", " answer", "<|eot|>"]:
+            text += p
+            events.extend(ex.feed(text))
+        events.extend(ex.finish(text))
+        reasoning = "".join(d for c, d in events if c == "reasoning")
+        content = "".join(d for c, d in events if c == "content")
+        self.assertEqual(reasoning, "")
+        self.assertEqual(content, "Direct answer")
+
 
 class ServerTests(unittest.TestCase):
     @classmethod

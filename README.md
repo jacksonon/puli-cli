@@ -22,6 +22,8 @@
 | 磁盘 | 约 7 GB |
 | 依赖 | `mlx-lm`、`transformers`（随 `mlx-lm` 安装） |
 
+实测参考（Apple M6 / 32 GB / macOS 27.3，贪心解码）：模型加载约 20 秒，生成约 15 tokens/s，首 token（加载完成后）约 1.3 秒，峰值内存 9.5 GB。
+
 ## 安装
 
 ```bash

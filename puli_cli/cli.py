@@ -114,6 +114,8 @@ def cmd_ask(args) -> int:
 
     try:
         for new in runtime.stream(ids, max_tokens=args.max_tokens, temperature=args.temperature):
+            if t1 is None:
+                t1 = time.perf_counter()
             out_tokens.extend(new)
             if not args.raw and not args.json:
                 text = runtime.decode(out_tokens)
@@ -126,8 +128,6 @@ def cmd_ask(args) -> int:
                         sys.stderr.write(delta)
                         sys.stderr.flush()
                         thinking_shown += len(delta)
-            elif t1 is None:
-                t1 = time.perf_counter()
     except KeyboardInterrupt:
         pass
 
