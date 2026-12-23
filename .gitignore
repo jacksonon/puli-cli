@@ -1,0 +1,15 @@
+.venv/
+.venv-*/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.DS_Store
+
+# model weights (Loyal-Puli-30B) — never commit
+puli/
+.puli-parts/
+*.st
+*.gguf
+*.safetensors

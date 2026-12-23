@@ -1,0 +1,165 @@
+# puli-cli
+
+在 Apple silicon（MLX）上本地运行 [LoyalAI/Loyal-Puli-30B](https://huggingface.co/LoyalAI/Loyal-Puli-30B) 的轻量 CLI，以及开箱即用的 **OpenAI 兼容 HTTP API 服务**。
+
+> 非官方项目。模型权重不在本仓库中；权重格式 `glimmer-ternary-v2` 与推理代码均为 [LoyalAI/Loyal-Puli-30B](https://huggingface.co/LoyalAI/Loyal-Puli-30B) 提供，本项目只是在其 `puli_mlx.py` 之上加了一层命令行与兼容 OpenAI 协议的本地服务。
+
+## 功能
+
+- **`puli ask` / `puli "问题"`**：一次问答，终端流式输出（思考过程可单独查看）
+- **`puli serve`**：OpenAI 兼容 API（`/v1/chat/completions`、`/v1/models`、`/health`），支持流式 SSE、`reasoning_content` 思考字段、`stream_options.include_usage`
+- **`puli download`**：从 Hugging Face 下载模型（可指定 `--mirror https://hf-mirror.com`）
+- 可选 `--draft`：加载 Z Lab 的 DFlash 2 草稿模型加速
+- 服务端只依赖 Python 标准库（不需要 FastAPI / uvicorn），推理依赖 `mlx-lm`
+
+## 环境要求
+
+| 项目 | 要求 |
+|---|---|
+| 机器 | Apple silicon Mac（arm64） |
+| Python | 3.12 – 3.14（推荐 3.13） |
+| 内存 | 模型峰值约 10 GB，建议 16 GB 及以上（32 GB 更宽松） |
+| 磁盘 | 约 7 GB |
+| 依赖 | `mlx-lm`、`transformers`（随 `mlx-lm` 安装） |
+
+## 安装
+
+```bash
+git clone https://github.com/jacksonon/puli-cli.git
+cd puli-cli
+
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -e .
+```
+
+（也可以 `pip install -e .` 到任意 Python 3.12+ 环境。）
+
+## 下载模型（约 7 GB）
+
+```bash
+.venv/bin/puli download --local-dir ./puli
+# 若 huggingface.co 无法直连：
+.venv/bin/puli download --local-dir ./puli --mirror https://hf-mirror.com
+```
+
+等价于：
+
+```bash
+HF_ENDPOINT=https://hf-mirror.com hf download LoyalAI/Loyal-Puli-30B --local-dir puli
+```
+
+## 命令行用法
+
+```bash
+# 直接提问（等价于 puli ask "..."）
+.venv/bin/puli "用一句话回答：冰为什么会浮在水上？" --model-dir ./puli
+
+# 显示思考过程、限制回复长度、调高思考强度
+.venv/bin/puli ask "比较 HTTP/2 和 HTTP/3 的队头阻塞差异" \
+  --model-dir ./puli --thinking --strength high --max-tokens 1024
+
+# 输出 JSON（content / reasoning_content / usage）
+.venv/bin/puli ask "写一个二分查找" --model-dir ./puli --json
+
+# 从文件读取提示
+.venv/bin/puli ask --file prompt.txt --model-dir ./puli
+
+# 原始输出（包含思考与特殊 token）
+.venv/bin/puli ask "hello" --model-dir ./puli --raw
+
+# 可选：DFlash 2 草稿模型加速（短提示有效，长提示反而变慢）
+.venv/bin/puli ask "hello" --model-dir ./puli --draft
+```
+
+常用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--model-dir DIR` | 模型目录，需包含 `puli_mlx.py`、`*.st` 等文件（默认 `./puli`） |
+| `--strength low\|medium\|high\|xhigh` | 思考强度，默认 `low` |
+| `--max-tokens N` | 最大回复 token 数，默认 `2048` |
+| `--temperature T` | 默认 `0`（贪心）；`1.0` 为模型自带采样设置，官方提示事实性更差 |
+| `--thinking` | 把思考过程打印到 stderr |
+| `--json` | 输出 JSON |
+| `--raw` | 打印原始解码文本（含特殊 token） |
+| `--file FILE` | 从文件读取提示词 |
+| `--draft [REPO\|DIR]` | 启用 DFlash 2 草稿模型（默认 `z-lab/Muse-Glimmer-30B-DFlash2`，另需约 5.5 GB） |
+
+## OpenAI 兼容服务
+
+```bash
+.venv/bin/puli serve --model-dir ./puli --host 127.0.0.1 --port 8000 --strength low
+```
+
+启动后：
+
+```bash
+# 模型列表
+curl http://127.0.0.1:8000/v1/models
+
+# 非流式
+curl http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "puli",
+    "messages": [{"role": "user", "content": "用一句话回答：冰为什么会浮在水上？"}],
+    "max_tokens": 512,
+    "reasoning_strength": "low"
+  }'
+
+# 流式（SSE）
+curl -N http://127.0.0.1:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "puli",
+    "stream": true,
+    "messages": [{"role": "user", "content": "hello"}]
+  }'
+```
+
+Python（`openai` SDK 或任何 OpenAI 兼容客户端）：
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="not-needed")
+resp = client.chat.completions.create(
+    model="puli",
+    messages=[{"role": "user", "content": "hello"}],
+    extra_body={"reasoning_strength": "low"},
+)
+print(resp.choices[0].message.content)
+```
+
+支持的请求字段：`messages`、`model`（仅作标识，固定为 `puli`）、`max_tokens` / `max_completion_tokens`、`temperature`（默认 `0`）、`stream`、`stream_options.include_usage`、`reasoning_strength`（或 `chat_template_kwargs.reasoning_strength`，取值 `low/medium/high/xhigh`）。思考内容通过响应中的 `reasoning_content` 字段返回（非流式为 message 字段，流式为 delta 字段）。
+
+### 接入 OpenCode
+
+见 [`examples/opencode.jsonc`](examples/opencode.jsonc)，合并进你的 `opencode.json` 即可。
+
+## 说明与限制
+
+- **单并发**：推理全局加锁，同一时间只处理一个请求（MLX 单机推理的常规做法）。
+- **纯文本**：模型是 text-only，不支持图片/音频输入。
+- **工具调用**：本版本只做普通对话；模型原生支持 ATEM 工具调用（通过 chat template），本项目暂未解析 `tool_calls`，传入 `tools` 不会生效。
+- **思考通道**：按模型输出中的 ` to=user<|message|>` 标记切分「思考」与「最终回答」，与官方 `puli_mlx.py` 的解析方式一致；如遇截断或非标准输出，会尽量把剩余内容保留在 `reasoning_content` / 原始输出中。
+- **模型许可**：权重遵循 Loyal AI 的 *No Anthropic License v1.0 (NAL)*，基座 Muse Glimmer 1.5 30B 为 Meta Apache-2.0。使用/分发权重前请阅读模型仓库的 `LICENSE-*.txt` 与 `USAGE_POLICY.md`。
+- **本项目许可**：仅覆盖本仓库代码（MIT），不包含模型权重，也不是 Loyal AI 官方产品。
+
+## 项目结构
+
+```
+puli-cli/
+├── puli_cli/
+│   ├── cli.py      # puli ask / serve / download 入口
+│   ├── loader.py   # 加载模型目录里的 puli_mlx.py，封装 tokenizer/生成/思考切分
+│   └── server.py   # 标准库实现的 OpenAI 兼容 SSE 服务
+├── examples/
+│   └── opencode.jsonc
+├── pyproject.toml
+└── README.md
+```
+
+## License
+
+MIT © 2026 jacksonon. Model weights and the `glimmer-ternary-v2` inference scripts are © Loyal AI and distributed under their own licenses.
