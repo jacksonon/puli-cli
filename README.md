@@ -137,7 +137,14 @@ print(resp.choices[0].message.content)
 
 ### 接入 OpenCode
 
-见 [`examples/opencode.jsonc`](examples/opencode.jsonc)，合并进你的 `opencode.json` 即可。
+见 [`examples/opencode.jsonc`](examples/opencode.jsonc)，把 `providers.puli` 合并进 `~/.config/opencode/opencode.json`。之后：
+
+```bash
+opencode models | grep puli        # 应看到 puli/puli
+opencode run -m puli/puli "你好"
+```
+
+说明：本服务未实现工具调用解析，配置中 `capabilities.tools` 设为 `false`；`low/medium/high/xhigh` 四个 variant 通过请求体 `reasoning_strength` 切换思考强度。
 
 ## 说明与限制
 
