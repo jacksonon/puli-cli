@@ -1,9 +1,11 @@
-"""Load Loyal Puli 30B packed weights via the loader shipped in the model repo.
+"""Load Loyal Puli packed weights via the loader shipped in the model repo.
 
-The model uses the ``glimmer-ternary-v2`` format which only the scripts in the
-Hugging Face repository (``LoyalAI/Loyal-Puli-30B``) can read.  We reuse those
-scripts directly: the repository's ``puli_mlx.py`` is imported from the model
-directory and provides the ``Puli`` model class and ``generate`` generator.
+Loyal Puli 1.5 uses the ``glimmer-ternary-v1`` format of
+``LoyalAI/Loyal-Puli-1.5-30B``; the older ``glimmer-ternary-v2`` format of
+``LoyalAI/Loyal-Puli-30B`` is still accepted.  Only the scripts in the model
+repository can read those formats, so we reuse them directly: the
+repository's ``puli_mlx.py`` is imported from the model directory and provides
+the ``Puli`` model class and ``generate`` generator.
 """
 
 from __future__ import annotations
@@ -16,6 +18,9 @@ from types import ModuleType
 
 STRENGTHS = ("low", "medium", "high", "xhigh")
 DEFAULT_MODEL_DIR = "puli"
+MODEL_REPO = "LoyalAI/Loyal-Puli-1.5-30B"
+LEGACY_MODEL_REPO = "LoyalAI/Loyal-Puli-30B"
+MAX_CONTEXT = 131072  # Puli 1.5 config declares 1M positions but is trained/served at 131K
 DRAFT_REPO = "z-lab/Muse-Glimmer-30B-DFlash2"
 DEFAULT_DRAFT_DIR = "puli-dflash"
 
@@ -64,8 +69,8 @@ def _load_runtime_module(model_dir: Path) -> ModuleType:
             f"  puli download --local-dir {model_dir}\n"
             f"(add --mirror https://hf-mirror.com if huggingface.co is unreachable)"
         )
-    # dflash_mlx.py (optional --draft) and puli_mlx.py resolve imports relative
-    # to the model directory, so put it on sys.path.
+    # puli_mlx.py (and, for legacy Loyal-Puli-30B, the optional dflash_mlx.py)
+    # resolve imports relative to the model directory, so put it on sys.path.
     if str(model_dir) not in sys.path:
         sys.path.insert(0, str(model_dir))
     spec = importlib.util.spec_from_file_location("puli_model_runtime", script)
@@ -191,13 +196,27 @@ class PuliRuntime:
 
         hf_logging.set_verbosity_error()
         self.tokenizer = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True)
+        # Puli 1.5's template expects reasoning_effort; the older Puli 30B
+        # template expects reasoning_strength. Detect from the template itself.
+        template = getattr(self.tokenizer, "chat_template", None) or ""
+        if isinstance(template, dict):
+            template = " ".join(str(v) for v in template.values())
+        self.strength_kwarg = (
+            "reasoning_effort" if "reasoning_effort" in template else "reasoning_strength"
+        )
 
-        self._load_drafter = self.module.load_drafter
         self.drafter = None
         if draft:
+            loader = getattr(self.module, "load_drafter", None)
+            if loader is None:
+                raise PuliError(
+                    "the DFlash 2 draft model is not available for this model "
+                    "(Puli 1.5 ships without dflash_mlx.py; DFlash is only for "
+                    f"{LEGACY_MODEL_REPO}). Run without --draft."
+                )
             draft_ref = resolve_draft_ref(draft, model_dir)
             try:
-                self.drafter = self._load_drafter(draft_ref)
+                self.drafter = loader(draft_ref)
             except Exception as exc:  # noqa: BLE001
                 raise PuliError(
                     f"could not load the DFlash 2 draft model {draft!r}: {exc}\n"
@@ -206,8 +225,8 @@ class PuliRuntime:
                     f"(or pass an existing folder: --draft path/to/{DEFAULT_DRAFT_DIR})"
                 ) from exc
         self.model = self.module.Puli(model_dir)
-        self.max_context = int(self.model.c["max_position_embeddings"])
-        self.guesses = int(getattr(self.module, "GUESSES", 3))
+        self.max_context = min(int(self.model.c["max_position_embeddings"]), MAX_CONTEXT)
+        self.guesses = int(getattr(self.module, "GUESSES", 0))
 
     def encode(
         self,
@@ -221,8 +240,8 @@ class PuliRuntime:
             messages,
             tokenize=True,
             return_dict=False,
-            reasoning_strength=strength,
             add_generation_prompt=add_generation_prompt,
+            **{self.strength_kwarg: strength},
         )
         if isinstance(ids, dict):  # defensive: tokenize=True, return_dict=False
             ids = ids["input_ids"]
@@ -238,20 +257,31 @@ class PuliRuntime:
         max_tokens: int = 2048,
         temperature: float = 0.0,
     ):
-        """Yield lists of new token ids (thin wrapper over the repo's generate)."""
+        """Yield lists of new token ids (thin wrapper over the repo's generate).
+
+        The Puli 1.5 ``generate`` yields one int token at a time; the older
+        Puli 30B one yields (possibly multi-token) lists. Normalize to lists.
+        """
         room = self.max_context - len(ids) - self.guesses
         if room <= 0:
             raise PuliError(
                 f"prompt fills the context window ({len(ids)} tokens, max {self.max_context})"
             )
         limit = max(1, min(int(max_tokens), room))
-        yield from self.module.generate(
+        kwargs = {}
+        if self.drafter is not None:
+            kwargs["drafter"] = self.drafter
+        for new in self.module.generate(
             self.model,
             ids,
             limit,
             float(temperature),
-            drafter=self.drafter,
-        )
+            **kwargs,
+        ):
+            if isinstance(new, int):
+                yield [new]
+            else:
+                yield list(new)
 
     def decode(self, token_ids: list[int]) -> str:
         return self.tokenizer.decode(token_ids)

@@ -10,7 +10,7 @@
       },
       "models": {
         "puli": {
-          "name": "Loyal Puli 30B (local)",
+          "name": "Loyal Puli 1.5 30B (local)",
           "modelID": "puli",
           "type": "chat",
           "capabilities": {
@@ -27,10 +27,10 @@
             "reasoningField": "reasoning_content"
           },
           "variants": [
-            { "id": "low", "body": { "reasoning_strength": "low" } },
-            { "id": "medium", "body": { "reasoning_strength": "medium" } },
-            { "id": "high", "body": { "reasoning_strength": "high" } },
-            { "id": "xhigh", "body": { "reasoning_strength": "xhigh" } }
+            { "id": "low", "body": { "reasoning_effort": "low" } },
+            { "id": "medium", "body": { "reasoning_effort": "medium" } },
+            { "id": "high", "body": { "reasoning_effort": "high" } },
+            { "id": "xhigh", "body": { "reasoning_effort": "xhigh" } }
           ],
           "limit": {
             "context": 131072,

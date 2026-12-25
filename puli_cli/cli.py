@@ -15,6 +15,8 @@ from .loader import (
     DEFAULT_DRAFT_DIR,
     DEFAULT_MODEL_DIR,
     DRAFT_REPO,
+    LEGACY_MODEL_REPO,
+    MODEL_REPO,
     PuliError,
     PuliRuntime,
     STRENGTHS,
@@ -26,7 +28,7 @@ SUBCOMMANDS = {"ask", "serve", "download"}
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="puli",
-        description="Run Loyal Puli 30B locally on Apple silicon (MLX) or serve an OpenAI-compatible API.",
+        description="Run Loyal Puli 1.5 30B locally on Apple silicon (MLX) or serve an OpenAI-compatible API.",
     )
     parser.add_argument("--version", action="version", version=f"puli-cli {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -36,7 +38,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ask.add_argument("prompt", nargs="?", help="the question / prompt")
     p_ask.add_argument("--file", type=Path, help="read the prompt from a file")
     p_ask.add_argument("--model-dir", default=DEFAULT_MODEL_DIR, help=f"model folder (default: ./{DEFAULT_MODEL_DIR})")
-    p_ask.add_argument("--strength", choices=STRENGTHS, default="low", help="how hard Puli thinks first (default: low)")
+    p_ask.add_argument("--strength", choices=STRENGTHS, default="low", help="how hard Puli 1.5 thinks first (default: low)")
     p_ask.add_argument("--max-tokens", type=int, default=2048, help="max reply tokens (default: 2048)")
     p_ask.add_argument("--temperature", type=float, default=0.0, help="0 is greedy (default); 1.0 is the model's own sampling setting")
     p_ask.add_argument("--seed", type=int, help="random seed for sampling")
@@ -62,9 +64,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--verbose", action="store_true", help="log every HTTP request")
 
     # ---- download --------------------------------------------------------
-    p_dl = sub.add_parser("download", help="download the main model and/or the DFlash 2 draft model")
-    p_dl.add_argument("--repo", default="LoyalAI/Loyal-Puli-30B", help="main model repo id")
+    p_dl = sub.add_parser("download", help="download the main model (and, for legacy Puli 30B, the DFlash 2 draft model)")
+    p_dl.add_argument("--repo", default=MODEL_REPO, help=f"main model repo id (default: {MODEL_REPO})")
     p_dl.add_argument("--local-dir", default=DEFAULT_MODEL_DIR, help=f"main model folder (default: ./{DEFAULT_MODEL_DIR})")
+    p_dl.add_argument("--legacy", action="store_true",
+                      help=f"download the older {LEGACY_MODEL_REPO} (glimmer-ternary-v2) instead of Puli 1.5")
     p_dl.add_argument("--draft", action="store_true",
                       help="also download the DFlash 2 draft model")
     p_dl.add_argument("--draft-only", action="store_true",
@@ -103,9 +107,20 @@ def cmd_download(args) -> int:
         print("huggingface_hub is not installed; run: pip install huggingface_hub", file=sys.stderr)
         return 1
 
+    repo = LEGACY_MODEL_REPO if args.legacy else args.repo
+    if (args.draft or args.draft_only) and not args.legacy and repo == MODEL_REPO:
+        if not args.draft_only or args.repo != MODEL_REPO:
+            print(
+                f"error: the DFlash 2 draft model only works with {LEGACY_MODEL_REPO}; "
+                f"{MODEL_REPO} ships without a drafter.\n"
+                f"  main model only:   puli download --local-dir {args.local_dir}\n"
+                f"  legacy + draft:    puli download --legacy --draft",
+                file=sys.stderr,
+            )
+            return 2
     jobs = []
     if not args.draft_only:
-        jobs.append((args.repo, args.local_dir, None, "main model"))
+        jobs.append((repo, args.local_dir, None, "main model"))
     if args.draft or args.draft_only:
         jobs.append((args.draft_repo, args.draft_dir, ["*.safetensors", "*.json"], "DFlash 2 draft"))
 

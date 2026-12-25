@@ -17,6 +17,11 @@ from puli_cli.loader import (
     AnswerExtractor,
     DEFAULT_DRAFT_DIR,
     DRAFT_REPO,
+    LEGACY_MODEL_REPO,
+    MAX_CONTEXT,
+    MODEL_REPO,
+    PuliError,
+    PuliRuntime,
     is_draft_dir,
     resolve_draft_ref,
 )
@@ -159,7 +164,7 @@ class ServerTests(unittest.TestCase):
             {
                 "model": "puli",
                 "messages": [{"role": "user", "content": "hi"}],
-                "reasoning_strength": "high",
+                "reasoning_effort": "high",
             },
         ) as r:
             data = json.loads(r.read())
@@ -221,7 +226,9 @@ class DownloadParserTests(unittest.TestCase):
         args = _build_parser().parse_args(["download"])
         self.assertFalse(args.draft)
         self.assertFalse(args.draft_only)
-        self.assertEqual(args.repo, "LoyalAI/Loyal-Puli-30B")
+        self.assertEqual(args.repo, MODEL_REPO)
+        self.assertEqual(args.repo, "LoyalAI/Loyal-Puli-1.5-30B")
+        self.assertFalse(args.legacy)
         self.assertEqual(args.local_dir, "puli")
         self.assertEqual(args.draft_repo, DRAFT_REPO)
         self.assertEqual(args.draft_dir, DEFAULT_DRAFT_DIR)
@@ -233,6 +240,11 @@ class DownloadParserTests(unittest.TestCase):
         self.assertTrue(args.draft_only)
         self.assertEqual(args.mirror, "https://hf-mirror.com")
         self.assertEqual(args.draft_dir, "/tmp/dflash")
+
+    def test_download_legacy_flag(self):
+        args = _build_parser().parse_args(["download", "--legacy", "--draft"])
+        self.assertTrue(args.legacy)
+        self.assertTrue(args.draft)
 
     def test_ask_serves_accept_draft_and_mirror(self):
         for cmd in ("ask", "serve"):
@@ -273,6 +285,94 @@ class DraftResolveTests(unittest.TestCase):
             model_dir = Path(tmp) / "puli"
             model_dir.mkdir()
             self.assertEqual(resolve_draft_ref("/custom/dflash", model_dir), "/custom/dflash")
+
+
+class FakeTokenizer:
+    def __init__(self, template):
+        self.chat_template = template
+        self.seen = {}
+
+    @classmethod
+    def from_pretrained(cls, path, local_files_only=True):
+        return cls("")
+
+    def apply_chat_template(self, messages, **kwargs):
+        self.seen = kwargs
+        return [1, 2, 3]
+
+
+class FakeModel:
+    c = {"max_position_embeddings": 1048576}
+
+
+class RuntimeCompatTests(unittest.TestCase):
+    """Puli 1.5 runtime details without loading weights."""
+
+    def _runtime(self, template, module):
+        rt = PuliRuntime.__new__(PuliRuntime)
+        rt.tokenizer = FakeTokenizer(template)
+        rt.tokenizer.chat_template = template
+        rt.strength_kwarg = "reasoning_effort" if "reasoning_effort" in template else "reasoning_strength"
+        rt.model = FakeModel()
+        rt.max_context = min(int(rt.model.c["max_position_embeddings"]), MAX_CONTEXT)
+        rt.guesses = int(getattr(module, "GUESSES", 0))
+        rt.module = module
+        rt.drafter = None
+        return rt
+
+    def test_encode_uses_reasoning_effort_for_puli_15(self):
+        rt = self._runtime("reasoning_effort reasoning_effort_map", object())
+        rt.encode([{"role": "user", "content": "hi"}], strength="medium")
+        self.assertEqual(rt.tokenizer.seen["reasoning_effort"], "medium")
+        self.assertNotIn("reasoning_strength", rt.tokenizer.seen)
+        self.assertEqual(rt.max_context, 131072)
+
+    def test_encode_uses_reasoning_strength_for_legacy_template(self):
+        rt = self._runtime("reasoning_strength", object())
+        rt.encode([{"role": "user", "content": "hi"}], strength="high")
+        self.assertEqual(rt.tokenizer.seen["reasoning_strength"], "high")
+        self.assertNotIn("reasoning_effort", rt.tokenizer.seen)
+
+    def test_stream_normalizes_int_tokens_from_puli_15(self):
+        class Module:
+            @staticmethod
+            def generate(model, ids, limit, temperature, **kwargs):
+                assert "drafter" not in kwargs
+                for i in range(limit):
+                    yield i
+
+        rt = self._runtime("reasoning_effort", Module())
+        self.assertEqual(list(rt.stream([1, 2, 3], max_tokens=4)), [[0], [1], [2], [3]])
+
+    def test_stream_keeps_list_tokens_and_passes_drafter(self):
+        class Module:
+            @staticmethod
+            def generate(model, ids, limit, temperature, drafter=None):
+                assert drafter == "D"
+                yield [7, 8]
+                yield [9]
+
+        rt = self._runtime("reasoning_strength", Module())
+        rt.drafter = "D"
+        rt.guesses = 3
+        self.assertEqual(list(rt.stream([1], max_tokens=4)), [[7, 8], [9]])
+
+    def test_draft_rejected_for_puli_15_without_load_drafter(self):
+        import types
+        from unittest import mock
+
+        module = types.ModuleType("fake_runtime")
+        module.Puli = lambda path: FakeModel()
+        with TemporaryDirectory() as tmp, mock.patch(
+            "puli_cli.loader._load_runtime_module", return_value=module
+        ), mock.patch(
+            "transformers.AutoTokenizer.from_pretrained",
+            return_value=FakeTokenizer("reasoning_effort"),
+        ):
+            with self.assertRaises(PuliError) as ctx:
+                PuliRuntime(tmp, draft=DRAFT_REPO)
+        self.assertIn("DFlash", str(ctx.exception))
+        self.assertIn("Puli 1.5", str(ctx.exception))
 
 
 if __name__ == "__main__":

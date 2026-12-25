@@ -7,8 +7,10 @@ build/
 dist/
 .DS_Store
 
-# model weights (Loyal-Puli-30B) — never commit
+# model weights (Loyal-Puli-1.5-30B / Loyal-Puli-30B) — never commit
 puli/
+puli-old/
+Puli1.5/
 .puli-parts/
 *.st
 *.gguf

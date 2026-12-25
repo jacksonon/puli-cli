@@ -1,4 +1,4 @@
-"""OpenAI-compatible HTTP server for Loyal Puli 30B (stdlib only)."""
+"""OpenAI-compatible HTTP server for Loyal Puli 1.5 30B (stdlib only)."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ class PuliHTTPServer(ThreadingHTTPServer):
 
 class PuliHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "puli-cli/0.1"
+    server_version = "puli-cli/0.3"
 
     # ------------------------------------------------------------------ utils
     def log_message(self, fmt, *args):  # quieter default access log
@@ -157,12 +157,16 @@ class PuliHandler(BaseHTTPRequestHandler):
         kwargs = body.get("chat_template_kwargs") or {}
         strength = (
             body.get("reasoning_strength")
+            or body.get("reasoning_effort")
             or kwargs.get("reasoning_strength")
+            or kwargs.get("reasoning_effort")
             or body.get("strength")
             or self.server.default_strength  # type: ignore[attr-defined]
         )
         if strength not in STRENGTHS:
-            raise ValueError(f"reasoning_strength must be one of {list(STRENGTHS)}")
+            raise ValueError(
+                f"reasoning_strength/reasoning_effort must be one of {list(STRENGTHS)}"
+            )
 
         temperature = body.get("temperature")
         if temperature is None:
